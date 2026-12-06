@@ -1,0 +1,104 @@
+name: Ondes Studio - Graphical capture qualification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ondes-studio-emulator
+  cancel-in-progress: false
+
+jobs:
+  graphical-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DISPLAY: ":97"
+
+    steps:
+      - name: Prepare KVM and graphical capture tools
+        run: |
+          set -euxo pipefail
+          mkdir -p output
+          if [ ! -c /dev/kvm ]; then
+            sudo modprobe kvm
+            if grep -qw vmx /proc/cpuinfo; then
+              sudo modprobe kvm_intel
+            elif grep -qw svm /proc/cpuinfo; then
+              sudo modprobe kvm_amd
+            fi
+          fi
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg xvfb x11-utils
+          ffmpeg -version
+
+      - name: Start virtual graphical display
+        run: |
+          Xvfb "$DISPLAY" -screen 0 1280x1600x24 -nolisten tcp > output/xvfb.log 2>&1 &
+          for i in $(seq 1 30); do
+            if xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          xdpyinfo -display "$DISPLAY" > output/display.txt
+
+      - name: Capture actual emulator window
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          disable-animations: false
+          emulator-options: -gpu swiftshader_indirect -skin 720x1280 -noaudio -no-boot-anim -no-snapshot -no-metrics
+          script: |
+            adb shell wm size 720x1280
+            adb shell wm density 280
+            adb shell settings put system accelerometer_rotation 0
+            adb shell settings put system user_rotation 0
+            adb shell am start -a android.settings.SETTINGS
+            sleep 5
+            adb exec-out screencap -p > output/android-preview.png
+            xwininfo -root -tree > output/window-tree.txt
+            ffmpeg -hide_banner -loglevel error -f x11grab -draw_mouse 0 -video_size 1280x1600 -framerate 30 -i :97.0 -frames:v 1 -y output/desktop-preview.png
+            bash --noprofile --norc -euc 'ffmpeg -hide_banner -loglevel warning -f x11grab -draw_mouse 0 -video_size 1280x1600 -framerate 30 -i :97.0 -t 20 -c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p -threads 2 -movflags +faststart -y output/graphical-capture.mp4 > output/capture.log 2>&1 & rec_pid=$!; trap "kill $rec_pid 2>/dev/null || true" EXIT; sleep 1; for i in {1..7}; do adb shell input swipe 360 1050 360 280 1000; adb shell input swipe 360 280 360 1050 1000; done; wait "$rec_pid"; trap - EXIT; test -s output/graphical-capture.mp4'
+
+      - name: Evaluate graphical capture
+        run: |
+          set -euo pipefail
+          ffprobe -v error -show_streams -show_format -of json output/graphical-capture.mp4 > output/graphical-report.json
+          ffmpeg -v error -xerror -i output/graphical-capture.mp4 -map 0:v:0 -f null -
+          ffmpeg -v error -i output/graphical-capture.mp4 -vf mpdecimate -an -fps_mode vfr -progress output/motion-progress.txt -f null -
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from fractions import Fraction
+          d = json.loads(Path("output/graphical-report.json").read_text())
+          v = next(s for s in d["streams"] if s["codec_type"] == "video")
+          duration = float(v["duration"])
+          frames = [int(x.split("=")[1]) for x in Path("output/motion-progress.txt").read_text().splitlines() if x.startswith("frame=")]
+          changed = frames[-1]
+          rate = changed / duration
+          report = {"duration_seconds": duration, "encoded_fps": str(v["avg_frame_rate"]), "encoded_frames": int(v["nb_frames"]), "frames_after_mpdecimate": changed, "estimated_meaningful_changes_per_second": rate, "visual_review_required": True}
+          Path("output/motion-report.json").write_text(json.dumps(report, indent=2))
+          print(json.dumps(report, indent=2))
+          assert duration >= 19, "Graphical capture too short"
+          assert Fraction(v["avg_frame_rate"]) == 30, "Output cadence mismatch"
+          assert rate >= 15, "Preliminary motion threshold not reached; review actual recording"
+          PY
+
+      - name: Upload graphical diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ondes-studio-graphical-qualification
+          path: output/
+          retention-days: 3
+          if-no-files-found: warn
