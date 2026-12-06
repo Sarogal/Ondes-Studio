@@ -1,0 +1,72 @@
+name: Ondes Studio - Qualification Android
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ondes-studio-emulator
+  cancel-in-progress: false
+
+jobs:
+  emulator-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+
+      - name: Prepare output
+        run: mkdir -p output
+
+      - name: Android 15 video capture
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: |
+            adb shell wm size 1080x1920
+            adb shell wm density 420
+            adb shell settings put system accelerometer_rotation 0
+            adb shell settings put system user_rotation 0
+            adb shell input keyevent 82
+            adb shell am start -a android.settings.SETTINGS
+            sleep 3
+            adb exec-out screencap -p > output/preview.png
+
+            adb shell screenrecord --size 1080x1920 --bit-rate 4000000 --time-limit 12 /sdcard/qualification.mp4 &
+            REC_PID=$!
+            sleep 3
+            adb shell input swipe 540 1500 540 500 800
+            sleep 3
+            adb shell input swipe 540 500 540 1500 800
+            wait "$REC_PID"
+
+            adb pull /sdcard/qualification.mp4 output/qualification.mp4
+            adb shell rm /sdcard/qualification.mp4
+
+      - name: Validate video
+        run: |
+          test -s output/qualification.mp4
+          ffprobe -v error -show_streams -show_format -of json output/qualification.mp4 > output/video-report.json
+          python3 -c "import json; d=json.load(open('output/video-report.json')); v=next(s for s in d['streams'] if s['codec_type']=='video'); assert v['width']==1080 and v['height']==1920; assert float(d['format']['duration'])>=10; print('VIDEO OK')"
+
+      - name: Upload qualification
+        uses: actions/upload-artifact@v4
+        with:
+          name: ondes-studio-qualification
+          path: output/
+          retention-days: 1
+          if-no-files-found: error
