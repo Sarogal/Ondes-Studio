@@ -39,6 +39,15 @@ jobs:
       - name: Prepare output
         run: mkdir -p output
 
+      - name: Install video tools
+        run: |
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffprobe -version
+          ffmpeg -version
+
       - name: Android 15 video capture
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -58,18 +67,21 @@ jobs:
             sleep 3
             adb exec-out screencap -p > output/preview.png
 
-            bash -euc 'adb shell screenrecord --size 1080x1920 --bit-rate 4000000 --time-limit 12 /sdcard/qualification.mp4 & rec_pid=$!; trap "kill $rec_pid 2>/dev/null || true" EXIT; sleep 3; adb shell input swipe 540 1500 540 500 800; sleep 3; adb shell input swipe 540 500 540 1500 800; wait "$rec_pid"; trap - EXIT; adb pull /sdcard/qualification.mp4 output/qualification.mp4; test -s output/qualification.mp4; adb shell rm /sdcard/qualification.mp4'
+            bash --noprofile --norc -euc 'adb shell screenrecord --size 1080x1920 --bit-rate 4000000 --time-limit 12 /sdcard/qualification.mp4 & rec_pid=$!; trap "kill $rec_pid 2>/dev/null || true" EXIT; sleep 3; adb shell input swipe 540 1500 540 500 800; sleep 3; adb shell input swipe 540 500 540 1500 800; wait "$rec_pid"; trap - EXIT; adb pull /sdcard/qualification.mp4 output/qualification.mp4; test -s output/qualification.mp4; adb shell rm /sdcard/qualification.mp4'
 
       - name: Validate video
         run: |
           test -s output/qualification.mp4
           ffprobe -v error -show_streams -show_format -of json output/qualification.mp4 > output/video-report.json
+          cat output/video-report.json
+          ffmpeg -v error -xerror -i output/qualification.mp4 -map 0:v:0 -f null -
           python3 -c "import json; d=json.load(open('output/video-report.json')); v=next(s for s in d['streams'] if s['codec_type']=='video'); assert v['width']==1080 and v['height']==1920; assert float(d['format']['duration'])>=10; print('VIDEO OK')"
 
       - name: Upload qualification
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ondes-studio-qualification
           path: output/
           retention-days: 1
-          if-no-files-found: error
+          if-no-files-found: warn
