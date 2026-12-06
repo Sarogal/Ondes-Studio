@@ -58,16 +58,7 @@ jobs:
             sleep 3
             adb exec-out screencap -p > output/preview.png
 
-            adb shell screenrecord --size 1080x1920 --bit-rate 4000000 --time-limit 12 /sdcard/qualification.mp4 &
-            REC_PID=$!
-            sleep 3
-            adb shell input swipe 540 1500 540 500 800
-            sleep 3
-            adb shell input swipe 540 500 540 1500 800
-            wait "$REC_PID"
-
-            adb pull /sdcard/qualification.mp4 output/qualification.mp4
-            adb shell rm /sdcard/qualification.mp4
+            bash -euc 'adb shell screenrecord --size 1080x1920 --bit-rate 4000000 --time-limit 12 /sdcard/qualification.mp4 & rec_pid=$!; trap "kill $rec_pid 2>/dev/null || true" EXIT; sleep 3; adb shell input swipe 540 1500 540 500 800; sleep 3; adb shell input swipe 540 500 540 1500 800; wait "$rec_pid"; trap - EXIT; adb pull /sdcard/qualification.mp4 output/qualification.mp4; test -s output/qualification.mp4; adb shell rm /sdcard/qualification.mp4'
 
       - name: Validate video
         run: |
