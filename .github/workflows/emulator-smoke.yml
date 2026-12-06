@@ -67,15 +67,39 @@ jobs:
             sleep 3
             adb exec-out screencap -p > output/preview.png
 
-            bash --noprofile --norc -euc 'adb shell screenrecord --size 1080x1920 --bit-rate 4000000 --time-limit 12 /sdcard/qualification.mp4 & rec_pid=$!; trap "kill $rec_pid 2>/dev/null || true" EXIT; sleep 3; adb shell input swipe 540 1500 540 500 800; sleep 3; adb shell input swipe 540 500 540 1500 800; wait "$rec_pid"; trap - EXIT; adb pull /sdcard/qualification.mp4 output/qualification.mp4; test -s output/qualification.mp4; adb shell rm /sdcard/qualification.mp4'
+            bash --noprofile --norc -euc 'adb shell screenrecord --size 1080x1920 --bit-rate 4000000 --time-limit 20 /sdcard/qualification.mp4 & rec_pid=$!; trap "kill $rec_pid 2>/dev/null || true" EXIT; sleep 1; for i in {1..7}; do adb shell input swipe 540 1500 540 500 1000; adb shell input swipe 540 500 540 1500 1000; done; wait "$rec_pid"; trap - EXIT; adb pull /sdcard/qualification.mp4 output/qualification.mp4; test -s output/qualification.mp4; adb shell rm /sdcard/qualification.mp4'
 
       - name: Validate video
         run: |
           test -s output/qualification.mp4
           ffprobe -v error -show_streams -show_format -of json output/qualification.mp4 > output/video-report.json
           cat output/video-report.json
-          ffmpeg -v error -xerror -i output/qualification.mp4 -map 0:v:0 -f null -
-          python3 -c "import json; d=json.load(open('output/video-report.json')); v=next(s for s in d['streams'] if s['codec_type']=='video'); assert v['width']==1080 and v['height']==1920; assert float(d['format']['duration'])>=10; print('VIDEO OK')"
+          ffmpeg -hide_banner -loglevel warning -xerror -i output/qualification.mp4 -map 0:v:0 -vf fps=30 -c:v libx264 -preset fast -crf 18 -pix_fmt yuv420p -movflags +faststart -an output/qualification-30fps.mp4
+          ffprobe -v error -show_streams -show_format -of json output/qualification-30fps.mp4 > output/video-report-30fps.json
+          ffmpeg -v error -xerror -i output/qualification-30fps.mp4 -map 0:v:0 -f null -
+          python3 - <<'PY'
+          import json
+          from fractions import Fraction
+          from pathlib import Path
+
+          def read(name):
+              data = json.loads(Path("output", name).read_text())
+              video = next(s for s in data["streams"] if s["codec_type"] == "video")
+              return video, float(video["duration"])
+
+          raw, duration = read("video-report.json")
+          final, final_duration = read("video-report-30fps.json")
+          rate = float(Fraction(raw["avg_frame_rate"]))
+          print(f"Raw capture: {raw['width']}x{raw['height']}, {duration:.3f}s, {raw['nb_frames']} frames, {rate:.2f} fps average")
+          print(f"Normalized export: {final_duration:.3f}s, {final['avg_frame_rate']} fps")
+          assert (raw["width"], raw["height"]) == (1080, 1920), "Raw resolution mismatch"
+          assert duration >= 10, "Raw duration below 10 seconds"
+          assert (final["width"], final["height"]) == (1080, 1920), "Export resolution mismatch"
+          assert Fraction(final["avg_frame_rate"]) == 30, "Export is not 30 fps"
+          assert abs(final_duration - duration) < 0.1, "Export duration changed"
+          assert rate >= 15, "Raw moving-screen average below preliminary 15 fps threshold; inspect capture"
+          print("VIDEO TECHNICAL QUALIFICATION OK — visual review still required")
+          PY
 
       - name: Upload qualification
         if: always()
@@ -83,5 +107,5 @@ jobs:
         with:
           name: ondes-studio-qualification
           path: output/
-          retention-days: 1
+          retention-days: 3
           if-no-files-found: warn
